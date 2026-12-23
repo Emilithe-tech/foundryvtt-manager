@@ -130,8 +130,9 @@ test('Foundry closes when the manager dies', async (t) => {
     parent.kill('SIGKILL');
     for (let n = 0; n < 130 && await foundryStatus('http://localhost:30095/'); n++) await new Promise((r) => setTimeout(r, 100));
     assert.equal(await foundryStatus('http://localhost:30095/'), null);
-    for (let n = 0; n < 20 && await exists(path.join(data, 'Config/options.json.lock')); n++) await new Promise((r) => setTimeout(r, 100));
-    assert.equal(await exists(path.join(data, 'Config/options.json.lock')), false);
+    // Windows ends Foundry together with the manager, so there the lock is left to run out.
+    for (let n = 0; n < 130 && await isLocked(data); n++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(await isLocked(data), false);
   }
 });
 
