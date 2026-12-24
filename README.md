@@ -1,6 +1,6 @@
 # FoundryVTT Manager
 
-A desktop app for Windows, macOS and Linux that keeps several FoundryVTT instances side by side, each on its own Foundry version. You need your own Foundry licence.
+A desktop app for Windows, macOS and Linux that keeps several FoundryVTT instances side by side, each on its own Foundry version. Playsets choose which modules a world has on, any module can be kept at its own version in one instance, and modules and game systems are updated without opening Foundry. You need your own Foundry licence.
 
 ## Run it
 
@@ -23,7 +23,7 @@ The packages are not code signed. Windows shows a SmartScreen warning the first 
 
 ## Where things go
 
-New Foundry versions, instances, backups and the manager's own records are kept in one folder:
+New Foundry versions, instances, backups, module versions no longer in use and the manager's own records are kept in one folder:
 
 | System | Folder |
 | --- | --- |
@@ -31,13 +31,13 @@ New Foundry versions, instances, backups and the manager's own records are kept 
 | macOS | `~/Library/Application Support/FoundryVTT Manager` |
 | Linux | `~/.local/share/foundryvtt-manager` |
 
-An existing Foundry data folder stays where it is.
+An existing Foundry data folder stays where it is. Module folders with a `.git` folder, or that are links, are never replaced.
 
 ## Code
 
 | Folder | What it holds |
 | --- | --- |
-| `src/core` | Versions, instances, worlds, copying and starting Foundry. No Electron. |
+| `src/core` | Versions, instances, worlds, playsets, updates and starting Foundry. No Electron. |
 | `src/main` | The window, file dialogs and downloads from foundryvtt.com. |
 | `tools` | Fetches the Node versions that ship with the app. |
 | `src/ui` | The Stage and Workbench layouts. |

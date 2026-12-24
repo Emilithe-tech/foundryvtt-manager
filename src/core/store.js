@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { move } from './files.js';
 
-const EMPTY = { layout: 'stage', root: null, selected: null, versions: [], instances: [], dismissed: [] };
+const EMPTY = { layout: 'stage', root: null, selected: null, versions: [], instances: [], playsets: [], dismissed: [] };
 
 /** The manager's own records, kept in one JSON file and written by replacing it whole. */
 export class Store {
@@ -19,6 +19,7 @@ export class Store {
         await fs.copyFile(file, `${file}.unreadable`);
       }
     }
+    store.data.instances = store.data.instances.map((i) => ({ playsets: {}, versions: {}, applied: {}, ...i }));
     return store;
   }
 

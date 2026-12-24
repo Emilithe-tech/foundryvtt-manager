@@ -6,6 +6,7 @@ import * as foundry from './foundry.js';
 import { installZip } from './releases.js';
 import { IN_USE, portFree } from './runner.js';
 import { foundryStatus, foundryUrl, heldLock, isLocked } from './lock.js';
+import { Modules } from './modules.js';
 
 const ART = ['otari', 'nether', 'vault', 'veil', 'forest', 'space', 'cave', 'spark', 'war'];
 const newId = () => crypto.randomBytes(6).toString('hex');
@@ -15,11 +16,12 @@ const slug = (name) => name.normalize('NFKD').replace(/[^\w\s-]/g, '').trim().re
 
 /** Everything the app can do, with no dependency on Electron. */
 export class Manager extends EventEmitter {
-  constructor({ store, runner, defaultRoot, node }) {
+  constructor({ store, runner, defaultRoot, node, fetch: get = fetch, gap }) {
     super();
     Object.assign(this, { store, runner, defaultRoot, node });
     this.scans = new Map();
     this.jobs = new Map();
+    this.modules = new Modules(this, { get, gap });
     runner.on('change', () => this.emit('change'));
   }
 
@@ -35,9 +37,9 @@ export class Manager extends EventEmitter {
 
   version(id) { return this.data.versions.find((v) => v.id === id) ?? null; }
 
-  async #saved() { await this.store.save(); this.emit('change'); }
+  async saved() { await this.store.save(); this.emit('change'); }
 
-  #job(id, text) {
+  job(id, text) {
     if (text) this.jobs.set(id, text); else this.jobs.delete(id);
     this.emit('change');
   }
@@ -49,11 +51,11 @@ export class Manager extends EventEmitter {
   }
 
   async scan(instance) {
-    const [worlds, modules] = await Promise.all([foundry.listWorlds(instance.dataPath), foundry.listModules(instance.dataPath)]);
+    const [worlds, modules, systems] = await Promise.all([foundry.listWorlds, foundry.listModules, foundry.listSystems].map((list) => list(instance.dataPath)));
     const world = worlds.find((w) => w.id === instance.world);
     await Promise.all(worlds.map(async (w) => { w.picture = await foundry.worldPicture(instance.dataPath, w); }));
     const picture = instance.picture ?? (await foundry.worldPicture(instance.dataPath, world));
-    this.scans.set(instance.id, { worlds, modules, picture });
+    this.scans.set(instance.id, { worlds, modules, systems, picture });
   }
 
   picture(id, worldId) {
@@ -89,7 +91,7 @@ export class Manager extends EventEmitter {
       Object.assign(instance, { dataPath: real, world: null });
       await this.scan(instance);
     }
-    await this.#saved();
+    await this.saved();
   }
 
   /** The Foundry outside the manager that has this instance's data folder open. */
@@ -103,7 +105,9 @@ export class Manager extends EventEmitter {
     return status && { url, world: (await foundry.listWorlds(dataPath)).find((w) => w.id === status.world)?.title ?? null };
   }
 
-  async #notInUse(instance, doing) {
+  locked(instance) { return isLocked(instance.dataPath); }
+
+  async notInUse(instance, doing) {
     if (this.runner.status(instance.id) !== 'stopped') throw new Error(`Stop ${instance.name} before ${doing}.`);
     if (await heldLock(instance.dataPath)) throw new Error(`${instance.name} is open in another Foundry. Close it before ${doing}.`);
   }
@@ -112,20 +116,20 @@ export class Manager extends EventEmitter {
   async addModules(id, wanted) {
     const instance = this.instance(id);
     if (this.jobs.has(id)) throw new Error(`${instance.name} is busy.`);
-    await this.#notInUse(instance, 'copying modules');
+    await this.notInUse(instance, 'copying modules');
     const plan = new Map();
     for (const moduleId of new Set(wanted)) {
       const source = this.data.instances.find((i) => i.id !== id && this.scans.get(i.id)?.modules.some((m) => m.id === moduleId));
       if (!source) continue;
       plan.set(source, [...(plan.get(source) ?? []), moduleId]);
     }
-    for (const source of plan.keys()) await this.#notInUse(source, 'copying modules');
-    this.#job(id, 'Copying modules');
+    for (const source of plan.keys()) await this.notInUse(source, 'copying modules');
+    this.job(id, 'Copying modules');
     try {
-      for (const [source, ids] of plan) await foundry.copyModules({ from: source.dataPath, to: instance.dataPath, ids, onStep: (t) => this.#job(id, t) });
+      for (const [source, ids] of plan) await foundry.copyModules({ from: source.dataPath, to: instance.dataPath, ids, onStep: (t) => this.job(id, t) });
     } finally {
       await this.scan(instance);
-      this.#job(id, null);
+      this.job(id, null);
     }
   }
 
@@ -155,7 +159,7 @@ export class Manager extends EventEmitter {
     const entry = { id: newId(), path: dir, managed, ...found };
     this.data.versions.push(entry);
     this.data.versions.sort((a, b) => b.build - a.build);
-    await this.#saved();
+    await this.saved();
     return entry;
   }
 
@@ -171,7 +175,7 @@ export class Manager extends EventEmitter {
     if (user) throw new Error(`${user.name} uses ${v.version}. Move it to another version first.`);
     if (v.managed) await fs.rm(v.path, { recursive: true, force: true });
     this.data.versions = this.data.versions.filter((x) => x.id !== id);
-    await this.#saved();
+    await this.saved();
   }
 
   // Instances
@@ -216,13 +220,13 @@ export class Manager extends EventEmitter {
       try {
         if (source === 'copy') {
           const origin = this.instance(from);
-          await this.#notInUse(origin, 'copying a world from it');
+          await this.notInUse(origin, 'copying a world from it');
           const info = (await foundry.listWorlds(origin.dataPath)).find((w) => w.id === world);
           if (!info) throw new Error('Choose a world to copy.');
           if (foundry.worldFit(info, this.version(fields.versionId).version) === 'blocked') {
             throw new Error(`${info.title} was last saved in Foundry ${info.core}. It cannot be opened in an older version.`);
           }
-          await foundry.copyWorld({ from: origin.dataPath, worldId: world, to: dataPath, modules, onStep: (t) => this.#job('create', t) });
+          await foundry.copyWorld({ from: origin.dataPath, worldId: world, to: dataPath, modules, onStep: (t) => this.job('create', t) });
           chosen = world;
         } else {
           await foundry.createDataFolder(dataPath);
@@ -230,11 +234,11 @@ export class Manager extends EventEmitter {
       } catch (err) {
         await fs.rm(dataPath, { recursive: true, force: true });
         throw err;
-      } finally { this.#job('create', null); }
+      } finally { this.job('create', null); }
     }
     const instance = {
       id, ...fields, dataPath, managed: fresh, world: chosen, picture: null,
-      art: ART[this.data.instances.length % ART.length], lastPlayed: null
+      art: ART[this.data.instances.length % ART.length], lastPlayed: null, playsets: {}, versions: {}, applied: {}
     };
     this.data.instances.push(instance);
     this.data.selected = id;
@@ -245,7 +249,7 @@ export class Manager extends EventEmitter {
       instance.world = latest?.id ?? this.scans.get(id).worlds[0]?.id ?? null;
       await this.scan(instance);
     }
-    await this.#saved();
+    await this.saved();
     return instance;
   }
 
@@ -257,7 +261,7 @@ export class Manager extends EventEmitter {
     if ('world' in changes) instance.world = this.scans.get(id)?.worlds.some((w) => w.id === changes.world) ? changes.world : null;
     if ('picture' in changes) instance.picture = changes.picture;
     await this.scan(instance);
-    await this.#saved();
+    await this.saved();
   }
 
   async setPicture(id, file) {
@@ -269,7 +273,7 @@ export class Manager extends EventEmitter {
     this.instance(id).picture = target;
     if (old && path.dirname(old) === dir) await fs.rm(old, { force: true });
     await this.scan(this.instance(id));
-    await this.#saved();
+    await this.saved();
   }
 
   /** Takes the instance off the list. Its data folder stays where it is. */
@@ -280,17 +284,17 @@ export class Manager extends EventEmitter {
     this.data.instances = this.data.instances.filter((i) => i.id !== id);
     this.scans.delete(id);
     if (this.data.selected === id) this.data.selected = this.data.instances[0]?.id ?? null;
-    await this.#saved();
+    await this.saved();
   }
 
-  async select(id) { this.instance(id); this.data.selected = id; await this.#saved(); }
-  async setLayout(layout) { this.data.layout = layout === 'bench' ? 'bench' : 'stage'; await this.#saved(); }
-  async setRoot(dir) { this.data.root = dir; await this.#saved(); }
+  async select(id) { this.instance(id); this.data.selected = id; await this.saved(); }
+  async setLayout(layout) { this.data.layout = layout === 'bench' ? 'bench' : 'stage'; await this.saved(); }
+  async setRoot(dir) { this.data.root = dir; await this.saved(); }
 
   // Playing
 
-  /** Returns { confirm } when the world would be changed for good, otherwise { url }. */
-  async play(id, { upgrade = false } = {}) {
+  /** Returns { confirm } when the world would be changed for good, { playset } when its modules need a decision, otherwise { url }. */
+  async play(id, { upgrade = false, playset = {} } = {}) {
     const instance = this.instance(id);
     if (this.runner.status(id) !== 'stopped' || this.jobs.has(id)) throw new Error(`${instance.name} is already running.`);
     const version = this.version(instance.versionId);
@@ -299,12 +303,12 @@ export class Manager extends EventEmitter {
       const other = this.data.instances.find((i) => i.id !== id && i.who === 'players' && this.runner.status(i.id) !== 'stopped');
       if (other) throw new Error(`${other.name} is open to players. A Foundry licence covers one open game at a time, so stop it first or set this one to Only you.`);
     }
-    this.#job(id, 'Starting');
+    this.job(id, 'Starting');
     try {
       const elsewhere = await this.openElsewhere(id);
       if (elsewhere) return { elsewhere };
-      if (await heldLock(instance.dataPath, { onWait: () => this.#job(id, 'Waiting for Foundry to close') })) throw new Error(IN_USE);
-      this.#job(id, 'Starting');
+      if (await heldLock(instance.dataPath, { onWait: () => this.job(id, 'Waiting for Foundry to close') })) throw new Error(IN_USE);
+      this.job(id, 'Starting');
       await this.scan(instance);
       const world = this.scans.get(id).worlds.find((w) => w.id === instance.world);
       if (instance.world && !world) throw new Error('The world for this instance is missing. Choose another one.');
@@ -315,18 +319,22 @@ export class Manager extends EventEmitter {
       if (fit === 'blocked') throw new Error(`${world.title} was last saved in Foundry ${world.core}. It cannot be opened in ${version.version}.`);
       if (fit === 'upgrade') {
         if (!upgrade) return { confirm: { world: world.title, from: world.core, to: version.version } };
-        this.#job(id, 'Backing up the world');
+        this.job(id, 'Backing up the world');
         await foundry.backUpWorld({ dataPath: instance.dataPath, worldId: world.id, backups: path.join(this.dir('Backups'), instance.id) });
       }
       const node = await this.node(version.generation);
-      this.#job(id, 'Starting');
+      if (world) {
+        const question = await this.modules.apply({ instance, world, version, node, ...playset });
+        if (question) return { playset: question };
+      }
+      this.job(id, 'Starting');
       const url = await this.runner.start({
         id, node, main: version.main, dataPath: instance.dataPath, port: instance.port, world: world?.id, open: instance.who === 'players'
       });
       instance.lastPlayed = new Date().toISOString();
       await this.store.save();
       return { url };
-    } finally { this.#job(id, null); }
+    } finally { this.job(id, null); }
   }
 
   async stop(id) {
@@ -336,7 +344,7 @@ export class Manager extends EventEmitter {
     await this.scan(instance);
     const { worlds } = this.scans.get(id);
     if (!instance.world && worlds.length === 1) { instance.world = worlds[0].id; await this.scan(instance); }
-    await this.#saved();
+    await this.saved();
   }
 
   view() {
@@ -346,7 +354,7 @@ export class Manager extends EventEmitter {
       selected: this.data.instances.some((i) => i.id === this.data.selected) ? this.data.selected : this.data.instances[0]?.id ?? null,
       versions: this.data.versions.map(({ id, version, generation, build, managed, missing, path: p }) => ({ id, version, generation, build, managed, missing: !!missing, path: p })),
       instances: this.data.instances.map((i) => {
-        const scan = this.scans.get(i.id) ?? { worlds: [], modules: [], picture: null };
+        const scan = this.scans.get(i.id) ?? { worlds: [], modules: [], systems: [], picture: null };
         return {
           ...i,
           picture: undefined,
@@ -356,10 +364,13 @@ export class Manager extends EventEmitter {
           generation: this.version(i.versionId)?.generation ?? null,
           worlds: scan.worlds.map(({ background, picture, ...w }) => ({ ...w, hasPicture: !!picture })),
           modules: scan.modules,
+          systems: scan.systems,
+          applied: undefined,
           status: this.runner.status(i.id),
           job: this.jobs.get(i.id) ?? null
         };
       }),
+      ...this.modules.view(),
       creating: this.jobs.get('create') ?? null
     };
   }

@@ -136,16 +136,35 @@ export async function listWorlds(dataPath) {
   })).sort(byTitle);
 }
 
-export async function listModules(dataPath) {
-  const list = await listPackages(path.join(dataPath, 'Data', 'modules'), 'module.json');
-  return list.map(({ folder, json }) => ({
-    id: folder,
-    title: String(json.title || folder),
-    version: String(json.version ?? ''),
-    min: generationOf(json.compatibility?.minimum ?? json.minimumCoreVersion),
-    max: generationOf(json.compatibility?.maximum)
-  })).sort(byTitle);
+const text = (v) => (v === undefined || v === null || v === '' ? null : String(v));
+
+/** The Foundry versions a manifest says it runs on. */
+export const rangeOf = (json) => ({
+  min: text(json.compatibility?.minimum ?? json.minimumCoreVersion),
+  max: text(json.compatibility?.maximum),
+  verified: text(json.compatibility?.verified ?? json.compatibleCoreVersion)
+});
+
+export const describe = (id, json) => ({
+  id,
+  title: String(json.title || id),
+  version: String(json.version ?? ''),
+  ...rangeOf(json),
+  manifest: text(json.manifest),
+  protected: json.protected === true,
+  requires: [...(json.relationships?.requires ?? [])].filter((r) => (r.type ?? 'module') === 'module').map((r) => r.id)
+});
+
+/** Installed modules or systems. `own` marks a folder someone develops in, which is never replaced. */
+async function listInstalled(dir, manifest) {
+  return Promise.all((await listPackages(dir, manifest)).map(async ({ folder, json }) => ({
+    ...describe(folder, json),
+    own: (await exists(path.join(dir, folder, '.git'))) || (await fs.lstat(path.join(dir, folder))).isSymbolicLink()
+  }))).then((list) => list.sort(byTitle));
 }
+
+export const listModules = (dataPath) => listInstalled(path.join(dataPath, 'Data', 'modules'), 'module.json');
+export const listSystems = (dataPath) => listInstalled(path.join(dataPath, 'Data', 'systems'), 'system.json');
 
 /** Absolute path of a world's background picture, or null when it is missing or outside the data folder. */
 export async function worldPicture(dataPath, world) {
@@ -165,9 +184,6 @@ export function worldFit(world, version) {
   if (!from || !to || from === to) return 'ok';
   return from < to ? 'upgrade' : 'blocked';
 }
-
-/** Whether a module says it runs on this Foundry generation. */
-export const moduleFits = (m, generation) => (!m.min || m.min <= generation) && (!m.max || m.max >= generation);
 
 export const newestWorld = (worlds) => Math.max(0, ...worlds.map((w) => generationOf(w.core)));
 

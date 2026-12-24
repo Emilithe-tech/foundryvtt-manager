@@ -247,7 +247,7 @@ test('repairs an instance linked to the inner Data folder', async (t) => {
   const root = await fakeData(path.join(dir, 'FoundryVTT'), [['otari', 'Otari', 'pf2e', '14.371'], ['nether', 'Nether', 'pf2e', '13.351']]);
   await fakeData(path.join(root, 'Data'), [['stray', 'Stray', 'pf2e', '13.351']], 0);
   await m.removeInstance(main.id);
-  const wrong = (versionId, port) => ({ id: `w${port}`, name: 'V', versionId, port, who: 'me', dataPath: path.join(root, 'Data'), managed: false, world: null, picture: null, art: 'otari', lastPlayed: null });
+  const wrong = (versionId, port) => ({ id: `w${port}`, name: 'V', versionId, port, who: 'me', dataPath: path.join(root, 'Data'), managed: false, world: null, picture: null, art: 'otari', lastPlayed: null, playsets: {}, versions: {}, applied: {} });
 
   m.data.instances.push(wrong(v14.id, 30050));
   await m.repairFolders();

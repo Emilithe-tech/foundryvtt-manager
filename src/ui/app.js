@@ -1,8 +1,11 @@
+import { artOf, btn, esc, find, img, menu, option, plural, worldArt } from './html.js';
 import { icon } from './icons.js';
+import { instanceModules, look, playsetOf, playsetsPage, updates, updatesPage, versionMenu } from './packages.js';
 
 const root = document.getElementById('root');
 const askBox = document.getElementById('ask');
 const noticeBox = document.getElementById('notice');
+const menuBox = document.getElementById('menu');
 const mac = window.fvm.platform === 'darwin';
 
 let state = null;
@@ -15,16 +18,10 @@ let busy = false;
 let shown = '';
 let lib = { search: '', from: '' };
 
-const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const picked = () => state.instances.find((i) => i.id === state.selected) ?? null;
 const bench = () => state.layout === 'bench';
 const worldOf = (i) => i.worlds.find((w) => w.id === i.world) ?? null;
 const systemOf = (i) => worldOf(i)?.systemTitle || (i.worlds.length === 1 ? '1 world' : i.worlds.length ? `${i.worlds.length} worlds` : 'No worlds yet');
-const artOf = (i) => (i.hasPicture ? `fvm://picture/${i.id}?${i.pictureKey}` : `./art/${i.art}.jpg`);
-const img = (src, cls = '') => `<img class="${cls}" src="${esc(src)}" alt="">`;
-const btn = (act, label, { cls = '', ico = '', arg = '', off = false, name = '' } = {}) =>
-  `<button type="button" class="btn ${cls}" data-act="${act}" data-arg="${esc(arg)}"${off ? ' disabled' : ''}${name ? ` aria-label="${esc(name)}"` : ''}>${ico ? icon(ico, 19) : ''}${esc(label)}</button>`;
-const option = (value, label, on) => `<option value="${esc(value)}"${String(value) === String(on ?? '') ? ' selected' : ''}>${esc(label)}</option>`;
 
 async function call(action, ...args) {
   const { value, error } = await window.fvm.call(action, ...args);
@@ -39,11 +36,12 @@ function say(text) {
   noticeBox.querySelector('button').onclick = () => { noticeBox.hidden = true; };
 }
 
-function ask(title, body, yes, danger = false) {
+/** Resolves to true for `yes`, 'other' for the second button, and false when cancelled. */
+function ask(title, body, yes, { danger = false, other = '' } = {}) {
   return new Promise((resolve) => {
-    askBox.innerHTML = `<h2>${esc(title)}</h2><p>${esc(body)}</p><div class="row"><button type="button" class="btn main${danger ? ' danger' : ''}" value="yes">${esc(yes)}</button><button type="button" class="btn" value="">Cancel</button></div>`;
+    askBox.innerHTML = `<h2>${esc(title)}</h2>${[body].flat().filter(Boolean).map((t) => `<p>${esc(t)}</p>`).join('')}<div class="row"><button type="button" class="btn main${danger ? ' danger' : ''}" value="yes">${esc(yes)}</button>${other ? `<button type="button" class="btn" value="other">${esc(other)}</button>` : ''}<button type="button" class="btn" value="">Cancel</button></div>`;
     askBox.onclick = (e) => { const b = e.target.closest('button'); if (b) askBox.close(b.value); };
-    askBox.onclose = () => resolve(askBox.returnValue === 'yes');
+    askBox.onclose = () => resolve({ yes: true, other: 'other' }[askBox.returnValue] ?? false);
     askBox.returnValue = '';
     askBox.showModal();
   });
@@ -58,10 +56,16 @@ const WHO = [['me', 'Only you'], ['players', 'Players']];
 const picker = (key, label, options, off) => `<label class="pick"><span>${label}</span><select id="pick-${key}" data-pick="${key}"${off ? ' disabled' : ''}>${options}</select>${icon('down', 18)}</label>`;
 const pickers = (i) => {
   const off = i.status !== 'stopped' || !!i.job;
+  const sets = option('', 'None', i.playsets[i.world]) + state.playsets.map((p) => option(p.id, p.name, i.playsets[i.world])).join('') + option('new', 'New from this world');
   return picker('versionId', 'Foundry', versionOptions(i.versionId), off)
     + picker('world', 'World', worldOptions(i, i.world), off)
-    + picker('who', 'Who can join', WHO.map(([v, l]) => option(v, l, i.who)).join(''), off);
+    + picker('playset', 'Playset', sets, off || !i.world);
 };
+const systemPick = (i) => {
+  const system = i.systems.find((x) => x.id === worldOf(i)?.system);
+  return system ? `<button type="button" class="pick" data-act="pickVersion" data-arg="${esc(JSON.stringify(['systems', system.id, { instance: i.id }]))}"${i.status !== 'stopped' || i.job ? ' disabled' : ''}><span>System</span><b>${esc(`${system.title} ${system.version}`)}</b>${icon('down', 18)}</button>` : '';
+};
+const usedModules = (i) => { const p = playsetOf(state, i); return p ? Object.keys(p.modules).length : i.modules.length; };
 
 function playButtons(i) {
   if (i.job) return `<span class="btn main busy" role="status">${esc(i.job)}</span>`;
@@ -115,9 +119,6 @@ function form() {
 
 const channelName = (r) => (r.channel && r.channel !== 'stable' ? `, ${r.channel}` : '');
 
-const ARTS = ['otari', 'nether', 'vault', 'veil', 'forest', 'space', 'cave', 'spark', 'war'];
-const worldArt = (i, w) => (w.hasPicture ? `fvm://picture/${i.id}/${encodeURIComponent(w.id)}` : `./art/${ARTS[[...w.id].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 997, 7) % ARTS.length]}.jpg`);
-const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 function libraryPage() {
   const from = state.instances.filter((i) => !lib.from || i.id === lib.from);
@@ -136,14 +137,14 @@ function libraryPage() {
   const only = state.instances.find((i) => i.id === lib.from);
   const others = new Map();
   if (only) for (const i of state.instances) for (const m of i.modules) if (!only.modules.some((x) => x.id === m.id) && !others.has(m.id)) others.set(m.id, m);
-  const fits = (m) => (!m.min || m.min <= only.generation) && (!m.max || m.max >= only.generation);
+  const fits = (m) => (!m.min || parseInt(m.min, 10) <= only.generation) && (!m.max || parseInt(m.max, 10) >= only.generation);
   const extra = [...others.values()].filter((m) => has(m.title)).sort((a, b) => a.title.localeCompare(b.title));
   const ready = extra.filter(fits);
   const locked = only && (only.status !== 'stopped' || !!only.job);
-  const more = extra.length ? `<header class="more"><h3>In other instances</h3>${only.job ? `<span class="btn busy" role="status">${esc(only.job)}</span>` : ready.length ? btn('addModules', `Add all ${ready.length} for ${only.generation}`, { ico: 'plus', arg: JSON.stringify(ready.map((m) => m.id)), off: locked }) : ''}</header>${extra.map((m) => `<div class="mod"><span>${esc(m.title)}</span><span>${fits(m) ? esc(m.version) : `Not for ${only.generation}`}</span>${btn('addModules', '', { cls: 'go', ico: 'plus', arg: JSON.stringify([m.id]), name: `Add ${m.title}`, off: locked || !fits(m) })}</div>`).join('')}` : '';
+  const more = extra.length ? `<header class="more"><h3>In other instances</h3>${only.job ? `<span class="btn busy" role="status">${esc(only.job)}</span>` : ready.length ? btn('addModules', `Add all ${ready.length} for ${only.generation}`, { ico: 'plus', arg: JSON.stringify([only.id, ready.map((m) => m.id)]), off: locked }) : ''}</header>${extra.map((m) => `<div class="mod"><span>${esc(m.title)}</span><span>${fits(m) ? esc(m.version) : `Not for ${only.generation}`}</span>${btn('addModules', '', { cls: 'go', ico: 'plus', arg: JSON.stringify([only.id, [m.id]]), name: `Add ${m.title}`, off: locked || !fits(m) })}</div>`).join('')}` : '';
   const live = (i, w) => i.status === 'running' && i.world === w.id;
   const none = (n) => (n ? '' : `<p class="none">${lib.search ? 'No match' : 'None yet'}</p>`);
-  return `<header class="head"><h1>Library</h1><label class="find">${icon('search', 18)}<input id="lib-search" data-local="lib-search" value="${esc(lib.search)}" placeholder="Search" aria-label="Search the library"></label>${state.instances.length > 1 ? `<label class="menu"><select id="lib-from" data-local="lib-from" aria-label="Instance">${option('', 'All instances', lib.from)}${state.instances.map((i) => option(i.id, i.name, lib.from)).join('')}</select>${icon('down', 17)}</label>` : ''}</header>
+  return `<header class="head"><h1>Library</h1>${find('lib-search', lib.search, 'Search')}${state.instances.length > 1 ? `${menu('lib-from', 'Instance', option('', 'All instances', lib.from) + state.instances.map((i) => option(i.id, i.name, lib.from)).join(''))}` : ''}</header>
   <div class="shelves"><section aria-label="Worlds"><h2>${plural(worlds.length, 'world')}</h2><div class="shelf" data-scroll="worlds">${worlds.map(({ i, w }) => `<div class="world"><button type="button" data-act="openWorld" data-arg="${esc(JSON.stringify([i.id, w.id]))}"><img src="${esc(worldArt(i, w))}" alt="" loading="lazy"><span class="name">${esc(w.title)}<small>${esc(w.systemTitle)}${several ? ` in ${esc(i.name)}` : ''}</small></span><span class="ver">${live(i, w) ? '<span class="dot" role="img" aria-label="Running"></span>' : ''}${parseInt(w.core, 10) || ''}</span></button>${btn('playWorld', '', { cls: 'go', ico: live(i, w) ? 'open' : 'play', arg: JSON.stringify([i.id, w.id]), name: `${live(i, w) ? 'Open' : 'Play'} ${w.title}`, off: i.status !== 'stopped' && !live(i, w) })}</div>`).join('')}${none(worlds.length)}</div></section>
   <section aria-label="Modules"><h2>${plural(mods.length, 'module')}</h2><div class="shelf" data-scroll="modules">${mods.map((m) => `<div class="mod"><span>${esc(m.title)}</span>${several ? `<span>${m.users.length === 1 ? esc(m.users[0].name) : plural(m.users.length, 'instance')}</span>` : ''}<span>${esc([...m.versions].join(', '))}</span></div>`).join('')}${extra.length && !mods.length ? '' : none(mods.length)}${more}</div></section></div>`;
 }
@@ -195,19 +196,23 @@ function welcomePage() {
   <div class="row">${ready ? btn('bringIn', busy ? 'Adding' : 'Add this', { cls: 'main', off: busy }) : ''}${state.versions.length || found?.installs.length ? btn('new', 'New instance', { cls: ready ? '' : 'main', ico: 'plus' }) : btn('go', 'Get Foundry', { cls: 'main', ico: 'get', arg: 'versions' })}</div>`;
 }
 
-const page = () => ({ library: libraryPage, versions: versionsPage, settings: settingsPage })[view]();
+const page = () => ({ library: libraryPage, playsets: () => playsetsPage(state), updates: () => updatesPage(state), versions: versionsPage, settings: settingsPage })[view]();
 
 // Stage
 
 function stage() {
   const i = picked();
-  const nav = (id, label) => `<button type="button" data-act="${id === 'home' ? 'home' : 'go'}" data-arg="${id}"${view === id ? ' aria-current="page"' : ''}>${label}</button>`;
-  const top = `<header class="top"><nav aria-label="Main">${nav('home', 'Play')}${state.instances.length ? nav('library', 'Library') : ''}${nav('versions', 'Versions')}</nav><button type="button" class="square" data-act="go" data-arg="settings" aria-label="Settings"${view === 'settings' ? ' aria-current="page"' : ''}>${icon('gear', 21)}</button></header>`;
+  const nav = (id, label) => `<button type="button" data-act="${id === 'home' ? 'home' : 'go'}" data-arg="${id}"${view === id || (id === 'home' && view === 'modules') ? ' aria-current="page"' : ''}>${label}</button>`;
+  const due = updates(state).length;
+  const top = `<header class="top"><nav aria-label="Main">${nav('home', 'Play')}${state.instances.length ? nav('library', 'Library') + nav('playsets', 'Playsets') : ''}${nav('versions', 'Versions')}</nav>${state.instances.length ? `<button type="button" class="news" data-act="go" data-arg="updates"${view === 'updates' ? ' aria-current="page"' : ''}>${icon('up', 18)}${due ? plural(due, 'update') : 'Updates'}</button>` : ''}<button type="button" class="square" data-act="go" data-arg="settings" aria-label="Settings"${view === 'settings' ? ' aria-current="page"' : ''}>${icon('gear', 21)}</button></header>`;
   if (view === 'home' && !i) return `<main class="stage dark">${img('./art/nether.jpg', 'back')}<div class="shade"></div>${top}<section class="welcome" data-scroll="welcome">${welcomePage()}</section></main>`;
   if (view === 'home') {
     return `<main class="stage dark">${img(artOf(i), 'back')}<div class="shade"></div>${top}
-    <section class="hero"><h1 class="${i.name.length > 22 ? 'long' : ''}">${esc(i.name)}</h1><p>${esc(systemOf(i))}${played(i)}</p><div class="controls">${playButtons(i)}<div class="picks">${pickers(i)}<button type="button" class="pick" data-act="modules"><span>Modules</span><b>${i.modules.length}</b>${icon('right', 18)}</button></div></div></section>
+    <section class="hero"><h1 class="${i.name.length > 22 ? 'long' : ''}">${esc(i.name)}</h1><p>${esc(systemOf(i))}${played(i)}</p><div class="controls">${playButtons(i)}<div class="picks">${pickers(i)}<button type="button" class="pick" data-act="modules"><span>Modules</span><b>${usedModules(i)}</b>${icon('right', 18)}</button></div></div></section>
     <aside><div class="list" data-scroll="list" role="group" aria-label="Instances">${instanceRows()}</div><div class="row">${btn('new', 'New instance', { cls: 'ghost', ico: 'plus' })}${btn('edit', 'Edit', { cls: 'ghost', ico: 'edit' })}</div></aside></main>`;
+  }
+  if (view === 'modules' && i) {
+    return `<main class="stage light modules">${top}<div class="hero-strip dark">${img(artOf(i), 'back')}<div class="shade"></div><h1>${esc(worldOf(i)?.title ?? i.name)}</h1><div class="controls">${playButtons(i)}<div class="picks">${pickers(i)}${systemPick(i)}</div></div></div>${instanceModules(state, i, { adder: true, toggle: false })}</main>`;
   }
   if (view === 'new' || view === 'edit') {
     const src = view === 'edit' ? artOf(i) : draftArt();
@@ -225,18 +230,17 @@ const draftArt = () => {
 
 function workbench() {
   const i = picked();
-  const nav = (id, label, ico) => `<button type="button" data-act="${id === 'home' ? 'home' : 'go'}" data-arg="${id}" aria-label="${label}" title="${label}"${view === id || (id === 'home' && (view === 'new' || view === 'edit')) ? ' aria-current="page"' : ''}>${icon(ico, 21)}</button>`;
-  const rail = `<nav class="rail" aria-label="Main">${nav('home', 'Instances', 'grid')}${state.instances.length ? nav('library', 'Library', 'library') : ''}${nav('versions', 'Foundry versions', 'get')}<span class="gap"></span>${nav('settings', 'Settings', 'gear')}</nav>`;
+  const nav = (id, label, ico) => `<button type="button" data-act="${id === 'home' ? 'home' : 'go'}" data-arg="${id}" aria-label="${label}" title="${label}"${view === id || (id === 'home' && ['new', 'edit', 'modules'].includes(view)) ? ' aria-current="page"' : ''}>${icon(ico, 21)}</button>`;
+  const rail = `<nav class="rail" aria-label="Main">${nav('home', 'Instances', 'grid')}${state.instances.length ? nav('library', 'Library', 'library') + nav('playsets', 'Playsets', 'layers') + nav('updates', 'Updates', 'up') : ''}${nav('versions', 'Foundry versions', 'get')}<span class="gap"></span>${nav('settings', 'Settings', 'gear')}</nav>`;
   const list = `<aside><div class="row"><label class="find">${icon('search', 18)}<input id="search" data-local="search" value="${esc(search)}" placeholder="Search instances" aria-label="Search instances"></label>${btn('new', '', { cls: 'add', ico: 'plus', name: 'New instance' })}</div><div class="list" data-scroll="list" role="group" aria-label="Instances">${instanceRows()}</div></aside>`;
   let body;
-  if (['library', 'versions', 'settings'].includes(view)) body = `<section class="page ${view}" data-scroll="page">${page()}</section>`;
+  if (['library', 'playsets', 'updates', 'versions', 'settings'].includes(view)) body = `<section class="page ${view}" data-scroll="page">${page()}</section>`;
   else if (view === 'new' || view === 'edit') {
     body = `${list}<section class="detail" data-scroll="detail"><div class="banner">${img(view === 'edit' ? artOf(i) : draftArt())}<h1>${view === 'edit' ? esc(i.name) : 'New instance'}</h1>${view === 'edit' ? `<div class="row">${btn('changePicture', 'Change picture', { ico: 'picture' })}</div>` : ''}</div>${form()}</section>`;
   } else if (!i) body = `<section class="page welcome" data-scroll="page">${welcomePage()}</section>`;
   else {
-    body = `${list}<section class="detail"><div class="banner">${img(artOf(i))}<div><h1>${esc(i.name)}</h1><p>${esc(systemOf(i))}${played(i)}</p></div><div class="row">${playButtons(i)}</div></div>
-    <div class="picks">${pickers(i)}</div>
-    <div class="mods" data-scroll="mods"><header><h2>${i.modules.length === 1 ? '1 module' : `${i.modules.length} modules`}</h2>${btn('edit', 'Edit', { ico: 'edit' })}</header><div class="cols">${i.modules.map((m) => `<div><span>${esc(m.title)}</span><span>${esc(m.version)}</span></div>`).join('')}</div></div></section>`;
+    body = `${list}<section class="detail"><div class="banner">${img(artOf(i))}<div><h1>${esc(i.name)}</h1><p>${esc(systemOf(i))}${played(i)}</p></div><div class="row">${playButtons(i)}${btn('edit', 'Edit', { ico: 'edit' })}</div></div>
+    <div class="picks">${pickers(i)}${systemPick(i)}</div>${instanceModules(state, i)}</section>`;
   }
   return `<main class="bench"><div class="strip"></div>${rail}${body}</main>`;
 }
@@ -263,7 +267,7 @@ function render(force = false) {
   window.fvm.call('frame', !bench() && view === 'home' ? '#ffffff' : '#1a2030');
 }
 
-function go(to) { view = to; draft = null; root.querySelectorAll('[data-scroll]').forEach((e) => { if (e.dataset.scroll !== 'list') e.scrollTop = 0; }); render(); }
+function go(to) { view = to; draft = null; look.adding = false; root.querySelectorAll('[data-scroll]').forEach((e) => { if (e.dataset.scroll !== 'list') e.scrollTop = 0; }); render(); }
 
 function copyDefaults() {
   const from = state.instances.find((i) => i.id === draft.from && i.worlds.length) ?? state.instances.find((i) => i.worlds.length);
@@ -280,18 +284,72 @@ function useFolder(hit) {
   if (!draft.named) draft.name = 'My Foundry';
 }
 
+const names = (list) => (list.length > 12 ? `${list.slice(0, 12).join(', ')} and ${list.length - 12} more` : list.join(', '));
+
 async function play(id) {
-  const result = await call('play', id);
-  if (result?.elsewhere) {
-    const { name } = state.instances.find((i) => i.id === id);
-    const what = result.elsewhere.world ?? name;
-    if (await ask(`${what} is already open`, `Another Foundry has the data folder for ${name} open. Close that one to play from here.`, 'Open in browser')) await call('openElsewhere', id);
-    return;
+  const options = { upgrade: false, playset: {} };
+  for (;;) {
+    const result = await call('play', id, options);
+    if (result?.elsewhere) {
+      const { name } = state.instances.find((i) => i.id === id);
+      const what = result.elsewhere.world ?? name;
+      if (await ask(`${what} is already open`, `Another Foundry has the data folder for ${name} open. Close that one to play from here.`, 'Open in browser')) await call('openElsewhere', id);
+      return;
+    }
+    if (result?.confirm) {
+      const { world, from, to } = result.confirm;
+      const old = parseInt(from, 10);
+      if (!(await ask(`Update ${world} to Foundry ${parseInt(to, 10)}?`, `It was last saved in ${from}. Once it opens in ${to} it will not open in ${old} again. A backup of the world is made first.`, 'Back up and play'))) return;
+      options.upgrade = true;
+    } else if (result?.playset?.added) {
+      const { name, added, removed } = result.playset;
+      const answer = await ask('Modules were changed in Foundry', [added.length && `Turned on: ${names(added)}`, removed.length && `Turned off: ${names(removed)}`], `Add to ${name}`, { other: 'Undo them' });
+      if (!answer) return;
+      options.playset.changes = answer === 'other' ? 'drop' : 'keep';
+    } else if (result?.playset) {
+      const { name, world, off, missing } = result.playset;
+      if (!(await ask(`Play ${world} with ${name}?`, [off.length && `Turns off: ${names(off)}`, missing.length && `Not found for this Foundry: ${names(missing)}`], 'Play'))) return;
+      options.playset.agreed = true;
+    } else return;
   }
-  if (!result?.confirm) return;
-  const { world, from, to } = result.confirm;
-  const old = parseInt(from, 10);
-  if (await ask(`Update ${world} to Foundry ${parseInt(to, 10)}?`, `It was last saved in ${from}. Once it opens in ${to} it will not open in ${old} again. A backup of the world is made first.`, 'Back up and play')) await call('play', id, { upgrade: true });
+}
+
+async function loadVersions(kind, id) {
+  look.versions[id] = await call('versions', kind, id);
+}
+
+/** Opens under the button that was pressed. */
+async function openMenu(at, draw) {
+  const show = () => {
+    menuBox.innerHTML = draw();
+    if (!menuBox.matches(':popover-open')) menuBox.showPopover();
+    const box = at.getBoundingClientRect();
+    const { offsetWidth: w, offsetHeight: h } = menuBox;
+    menuBox.style.left = `${Math.max(12, Math.min(box.right - w, innerWidth - w - 12))}px`;
+    menuBox.style.top = `${box.bottom + h + 12 > innerHeight && box.top > h + 12 ? box.top - h - 6 : Math.min(box.bottom + 6, innerHeight - h - 12)}px`;
+  };
+  show();
+  return show;
+}
+
+async function runUpdate(list) {
+  const worlds = list.filter((u) => u.kind === 'systems').flatMap((u) => u.instances.flatMap((id) => state.instances.find((i) => i.id === id).worlds.filter((w) => w.system === u.id)));
+  if (worlds.length) {
+    const systems = list.filter((u) => u.kind === 'systems').map((u) => `${state.packages.find((p) => p.id === u.id)?.title ?? u.id} ${u.version}`);
+    if (!(await ask(`Update to ${systems.join(' and ')}?`, `${plural(worlds.length, 'world')} will be changed when next opened, and cannot go back. ${worlds.length === 1 ? 'It is' : 'They are'} backed up first.`, 'Back up and update'))) return;
+  }
+  for (const { pin, own, id, version, instances } of list) {
+    if (pin) await call('pinModule', pin, id, version);
+    if (own) { await call('setVersion', instances[0], id, version); return; }
+  }
+  try { await call('updatePackages', list); } finally { await refreshVersions(); }
+}
+
+/** Updating changes which versions are on this computer. */
+async function refreshVersions() {
+  const open = state.packages.find((p) => p.id === look.open);
+  look.versions = {};
+  if (open) { await loadVersions(open.kind, open.id); render(); }
 }
 
 const acts = {
@@ -315,8 +373,43 @@ const acts = {
     await acts.openWorld(arg);
     await play(id);
   },
-  addModules: (arg) => call('addModules', lib.from, JSON.parse(arg)),
-  modules: () => { lib = { search: '', from: state.selected }; go('library'); },
+  addModules: (arg) => call('addModules', ...JSON.parse(arg)),
+  modules: () => { look.add = ''; go('modules'); },
+  adding: () => { look.adding = !look.adding; look.add = ''; render(); },
+  openPlayset: (id) => { look.playset = id; render(); },
+  newPlayset: (_arg, at) => openMenu(at, () => {
+    const from = state.instances.map((i) => [i, worldOf(i)]).filter(([, w]) => w);
+    return `<button type="button" data-act="makePlayset" data-arg="{}"><b>Empty</b></button>${from.map(([i, w]) => `<button type="button" data-act="makePlayset" data-arg="${esc(JSON.stringify({ instance: i.id, world: w.id }))}"><b>From ${esc(w.title)}</b><span>${esc(i.name)}</span></button>`).join('')}`;
+  }),
+  makePlayset: async (arg) => { look.playset = await call('createPlayset', JSON.parse(arg)); look.adding = arg === '{}'; render(); document.getElementById('playset-name')?.select(); },
+  duplicatePlayset: async (id) => { look.playset = await call('createPlayset', { copy: id }); render(); },
+  removePlayset: async (id) => {
+    const { name } = state.playsets.find((p) => p.id === id);
+    if (await ask(`Remove ${name}?`, 'Worlds that use it keep the modules they have on now.', 'Remove', { danger: true })) await call('removePlayset', id);
+  },
+  addToPlayset: (arg) => call('addToPlayset', ...JSON.parse(arg)),
+  takeFromPlayset: (arg) => call('takeFromPlayset', ...JSON.parse(arg)),
+  pickVersion: async (arg, at) => {
+    const [kind, id, where] = JSON.parse(arg);
+    const draw = await openMenu(at, () => versionMenu(state, kind, id, where));
+    await loadVersions(kind, id);
+    if (menuBox.matches(':popover-open')) draw();
+  },
+  setVersion: async (arg) => {
+    const [kind, id, { instance, playset }, version] = JSON.parse(arg);
+    if (playset) await call('pinModule', playset, id, version);
+    else if (kind === 'systems') await runUpdate([{ kind, id, version, instances: [instance] }]);
+    else await call('setVersion', instance, id, version).finally(refreshVersions);
+  },
+  update: (arg) => runUpdate(JSON.parse(arg)),
+  checkUpdates: () => call('checkUpdates'),
+  restOfPackages: () => { look.rest = !look.rest; render(); },
+  openPackage: async (id) => {
+    look.open = id || null;
+    render();
+    if (id && !look.versions[id]) { await loadVersions(state.packages.find((p) => p.id === id).kind, id); render(); }
+  },
+  keepVersion: async (arg) => { const [kind, id, version] = JSON.parse(arg); await call('keepVersion', kind, id, version); await loadVersions(kind, id); render(); },
   layout: (name) => call('layout', name),
   new: async () => {
     if (!state.versions.length && found?.installs.length) { for (const v of found.installs) await call('addVersion', v.appPath); await call('adoptLocal'); }
@@ -336,7 +429,7 @@ const acts = {
   saveEdit: () => working(async () => { await call('update', state.selected, draft); view = 'home'; draft = null; }),
   remove: async () => {
     const i = picked();
-    if (await ask(`Remove ${i.name}?`, `It leaves this list. Its worlds and files stay in ${i.dataPath}.`, 'Remove', true)) { await call('remove', i.id); go('home'); }
+    if (await ask(`Remove ${i.name}?`, `It leaves this list. Its worlds and files stay in ${i.dataPath}.`, 'Remove', { danger: true })) { await call('remove', i.id); go('home'); }
   },
   bringIn: () => working(async () => {
     for (const v of found.installs) await call('addVersion', v.appPath);
@@ -350,7 +443,7 @@ const acts = {
   downloadLink: async () => { await call('downloadLink', link); link = null; render(); },
   removeVersion: async (id) => {
     const v = state.versions.find((x) => x.id === id);
-    if (await ask(`Remove Foundry ${v.version}?`, v.managed ? 'Its program files are deleted. You can download it again.' : `It leaves this list. The program stays in ${v.path}.`, 'Remove', true)) await call('removeVersion', id);
+    if (await ask(`Remove Foundry ${v.version}?`, v.managed ? 'Its program files are deleted. You can download it again.' : `It leaves this list. The program stays in ${v.path}.`, 'Remove', { danger: true })) await call('removeVersion', id);
   },
   addVersionFile: () => call('addVersionFile'),
   addVersionFolder: () => call('addVersionFolder'),
@@ -366,7 +459,9 @@ async function working(fn) {
 
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
-  if (el && !el.disabled) Promise.resolve(acts[el.dataset.act](el.dataset.arg)).catch(() => {});
+  if (!el || el.disabled) return;
+  if (menuBox.contains(el)) menuBox.hidePopover();
+  Promise.resolve(acts[el.dataset.act](el.dataset.arg, el)).catch(() => {});
 });
 
 document.addEventListener('input', (e) => {
@@ -377,13 +472,21 @@ document.addEventListener('input', (e) => {
   }
   if (local === 'search') { search = e.target.value; render(); }
   if (local === 'lib-search') { lib.search = e.target.value; render(); }
+  if (['find', 'add', 'updates'].includes(local)) { look[local] = e.target.value; render(); }
   if (local === 'link') { link = e.target.value; render(); }
 });
 
 document.addEventListener('change', (e) => {
   const { field: key, local, pick } = e.target.dataset;
+  if (pick === 'playset') {
+    const set = e.target.value === 'new' ? call('createPlayset', { instance: state.selected, world: picked().world }) : call('assignPlayset', state.selected, e.target.value);
+    set.catch(() => {}).finally(() => render(true));
+    return;
+  }
   if (pick) { call('update', state.selected, { [pick]: e.target.value }).catch(() => render(true)); return; }
   if (local === 'lib-from') { lib.from = e.target.value; render(); return; }
+  if (local === 'from' || local === 'show') { look[local] = e.target.value; render(); return; }
+  if (local === 'playset-name') { call('renamePlayset', e.target.dataset.arg, e.target.value).catch(() => render(true)); return; }
   if (local === 'channel' || local === 'version') { draft = { ...draft, [local]: e.target.value }; render(); return; }
   if (key && (e.target.type === 'radio' || e.target.tagName === 'SELECT')) {
     draft[key] = e.target.value;
@@ -393,8 +496,9 @@ document.addEventListener('change', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.id === 'playset-name') e.target.blur();
   if (e.key === 'Enter' && e.target.matches('input[data-field]') && !busy) (view === 'edit' ? acts.saveEdit() : acts.create()).catch(() => {});
-  if (e.key === 'Escape' && !askBox.open && (view === 'new' || view === 'edit') && !busy) go('home');
+  if (e.key === 'Escape' && !askBox.open && !menuBox.matches(':popover-open') && ['new', 'edit', 'modules'].includes(view) && !busy) go('home');
 });
 
 window.fvm.onState((next) => { state = next; render(); });

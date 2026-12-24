@@ -83,6 +83,18 @@ const actions = {
   },
   suggestData: async () => manager.suggestFolder(await findExisting()),
   addModules: (id, ids) => manager.addModules(id, ids),
+  createPlayset: (from) => manager.modules.create(from),
+  renamePlayset: (id, name) => manager.modules.rename(id, name),
+  removePlayset: (id) => manager.modules.remove(id),
+  addToPlayset: (id, modules) => manager.modules.add(id, modules),
+  takeFromPlayset: (id, module) => manager.modules.take(id, module),
+  pinModule: (id, module, version) => manager.modules.pin(id, module, version),
+  assignPlayset: (id, playset) => manager.modules.assign(id, playset),
+  versions: (kind, id) => manager.modules.versions(kind, id),
+  keepVersion: (kind, id, version) => manager.modules.keep(kind, id, version),
+  setVersion: (id, module, version) => manager.modules.setVersion(id, module, version),
+  updatePackages: (list) => manager.modules.update(list),
+  checkUpdates: () => manager.modules.check({ again: true }),
   chooseRoot: async () => {
     const dir = await choose({ properties: ['openDirectory', 'createDirectory'], defaultPath: manager.root });
     if (dir) await manager.setRoot(dir);
@@ -162,7 +174,8 @@ else {
     if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
     await fs.mkdir(HOME, { recursive: true });
     const store = await Store.open(path.join(HOME, 'manager.json'));
-    manager = new Manager({ store, runner: new Runner(), defaultRoot: HOME, node: (generation) => shippedNode(NODE, generation) });
+    manager = new Manager({ store, runner: new Runner(), defaultRoot: HOME, node: (generation) => shippedNode(NODE, generation), fetch: (url, options) => net.fetch(url, { cache: 'no-store', ...options }) });
+    await manager.modules.catalog.load();
     removeOldNode(path.join(manager.root, 'Node'));
     downloads = new Downloads(manager);
     manager.on('change', push);
@@ -173,6 +186,7 @@ else {
     if (manager.data.instances.length) await manager.repairFolders().then(findExisting).then((f) => manager.adoptLocal(f)).catch(() => {});
     createWindow();
     downloads.init().catch(() => {});
+    if (!process.env.FVM_OFFLINE) manager.modules.check().catch(() => {});
   });
   app.on('activate', () => { if (!win && manager) createWindow(); });
   app.on('window-all-closed', () => app.quit());
